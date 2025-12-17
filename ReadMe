@@ -1,0 +1,108 @@
+1. Stack 
+Frontend: React + TypeScript (Next.js optional)
+Rich editor: ProseMirror / TipTap (TipTap is a friendly wrapper for ProseMirror)
+
+Real-time sync / collaboration: Yjs (CRDT) + WebRTC / WebSocket provider
+
+Backend / API: FastAPI (Python) or NestJS (TypeScript) (both async, lightweight)
+
+Realtime/Message Bus: Redis Pub/Sub for presence/notifications; Kafka or Redis Streams for high-volume event ingestion (analytics)
+
+DB: Postgres (primary relational storage) + optional TimescaleDB / analytics warehouse (BigQuery, ClickHouse) for heavy historical analytics
+
+Cache / ephemeral: Redis
+
+Storage: S3-compatible for attachments / snapshots
+
+Auth: OAuth/OpenID Connect via a provider (Auth0, Keycloak) or JWT with secure cookies
+
+
+
+
+2. High-Level Architecture 
+Client (editor) — TipTap/ProseMirror with Yjs for collaborative document model. Client captures user events (typed inserts/deletes, paste, copy, cut, focus/blur, active time heartbeats) and emits structured events.
+
+Realtime layer — Yjs providers + WebSocket gateway synchronize document state. Small events are synchronized peer-to-peer; authoritative analytics events are sent to backend.
+
+Event ingestion — Backend endpoint (or Kafka/Redis stream) receives per-user events: { user_id, doc_id, event_type, delta, before, after, timestamp }.
+
+Storage — Persist:
+
+Document canonical state (CRDT or authoritative snapshot in Postgres / object storage)
+
+Event log (append-only) for analytics and auditing
+
+Aggregates (per-user per-doc counters) in Postgres or OLAP store
+
+Analytics / UI — dashboards showing total words added, words deleted, paste occurrences, time on page, edit timeline.
+
+
+3. Import Design Choices + why 
+Use a CRDT (Yjs) so real-time collaborative editing works correctly without complex OT servers. Yjs lets you observe local changes (inserts/deletes) and also sync them.
+
+Send structured events, not raw document diffs, for most analytics to reduce storage & privacy risks. For example: words_added: 12, words_deleted: 3, pasted_text_hash: "sha256:...", paste_length_words: 18.
+
+Separate telemetry vs. content: store telemetry (counts, timestamps, hashes) separately from full content snapshots. If you must store pasted/copied text (for academic integrity), encrypt it and get consent.
+
+Time tracking: use focus/blur + periodic heartbeats (e.g., every 15s when focused) to measure active time. Also record idle periods.
+
+
+4. Client-side 
+{
+  "user_id": "user-123",
+  "doc_id": "doc-456",
+  "client_id": "client-uuid",
+  "event_type": "insert" | "delete" | "paste" | "copy" | "cut" | "focus" | "blur" | "heartbeat",
+  "timestamp": 1690000000123,
+  "cursor_pos": 123,            // optional
+  "selection_length": 5,        // optional
+  "words_added": 12,            // for insert/paste
+  "words_deleted": 3,           // for delete/cut
+  "char_count_added": 68,
+  "char_count_deleted": 15,
+  "pasted_text_hash": "sha256:abcd...", // do NOT send plain pasted text unless necessary
+  "meta": { "user_agent": "...", "ip": "..." } // only if compliant
+}
+
+
+5. How to detect core actions on the client 
+Inserts / deletions: observe ProseMirror transaction/changes or Yjs local updates; compute word delta using whitespace split.
+
+Paste: paste event gives clipboardData; compute pasted word count client-side; send paste event with words_added and optionally pasted_text_hash.
+
+Copy: copy event — record that copy occurred and selection length (words). Do not capture clipboard contents (privacy).
+
+Cut: cut event — words_deleted = selection words.
+
+Time spent: on focus, start sending heartbeat (e.g., every 15s). On blur, stop; compute sums server-side.
+
+
+6. Counters 
+total_words_added (per doc per user)
+
+total_words_deleted (per doc per user)
+
+paste_count, last_paste_timestamp, total_paste_words
+
+copy_count (if tracking)
+
+active_seconds (total active time on document)
+
+sessions array (optional) with start, end, duration
+
+
+
+# Next Steps 
+More variables? 
+Find database store as you go
+Database to store final aggregate result 
+Add time stamp when assignment was started/when it ended 
+
+Burst threshold ?
+
+
+# Cases covered 
+- internal versus external copy and paste 
+- deletion 
+- word bursts 
+- active versus idle writing time 
